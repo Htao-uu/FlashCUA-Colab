@@ -1,0 +1,599 @@
+diff --git a/live/panel.py b/live/panel.py
+index 0aae48b..97acc91 100644
+--- a/live/panel.py
++++ b/live/panel.py
+@@ -41,7 +41,7 @@ class DesktopHands(win.Hands):
+         super()._guard()
+         while self.owns(win.foreground()):
+             if self.down:
+-                raise RuntimeError("Live regained focus during input. Released the held keys and buttons.")
++                raise RuntimeError("输入焦点已回到助手，已松开按键和鼠标。")
+             self._gap(20)
+             super()._guard()
+ 
+@@ -55,7 +55,7 @@ class DesktopHands(win.Hands):
+             win32gui.SendMessageTimeout(self.panel, 0x8002, 2, 0, 2, 200)
+             target = super()._tap_target(x, y)
+             if not target or self.owns(target):
+-                raise RuntimeError("Live could not reach the app under the bar.")
++                raise RuntimeError("无法操作悬浮栏下方的应用，请先移开悬浮栏。")
+         return target
+ 
+     def _button(self, button, down):
+@@ -71,7 +71,7 @@ class DesktopHands(win.Hands):
+                     win32gui.SendMessageTimeout(self.panel, 0x8002, 1, 0, 2, 200)
+                     self.pass_click = True
+                     if self.owns(win.window_at(p)):
+-                        raise RuntimeError("Live could not reach the app under the bar.")
++                        raise RuntimeError("无法操作悬浮栏下方的应用，请先移开悬浮栏。")
+             super()._button(button, down)
+             keep = down and button not in (4, 5)
+         finally:
+@@ -83,6 +83,12 @@ class DesktopHands(win.Hands):
+         x, y = self.at
+         return (point.x - self.desk.left - x) ** 2 + (point.y - self.desk.top - y) ** 2 <= 4
+ 
++    def _move(self, p):
++        super()._move(p)
++        if self.draw:
++            self.draw(("event", "cursor", self.at, []),
++                      (max(1, self.desk.W - 1), max(1, self.desk.H - 1)))
++
+     def _next_job(self):
+         # A pen tap moves the Windows pointer asynchronously. Like the Mac
+         # client, let the app receive it, then restore on the input thread
+@@ -260,7 +266,7 @@ class Client:
+         selected = self.args.display or next((i for i, m in enumerate(screens, 1) if m.get("is_primary")), 1)
+         if not 1 <= selected <= len(screens):
+             selected = 1
+-        self.emit("screens", screens=[f"Screen {i}  ·  {m['width']} × {m['height']}"
++        self.emit("screens", screens=[f"显示器 {i}  ·  {m['width']} × {m['height']}"
+                                       for i, m in enumerate(screens, 1)], selected=selected)
+ 
+     def arm(self):
+@@ -381,7 +387,7 @@ class Client:
+                 return
+             self.disarm()
+             failed = status == "fail"
+-            message = text or ("Could not do it" if failed else "Done")
++            message = text or ("未能完成任务" if failed else "已完成")
+             self.emit("error" if failed else "result", text=cli.display_result(message), serial=serial)
+             self.emit("report")
+         elif kind == "closed":
+@@ -396,7 +402,7 @@ class Client:
+                     if result["status"] == "interrupted":
+                         self.emit("stopped", serial=self.serial)
+                     else:
+-                        self.emit("error", text=result.get("text") or result["status"], serial=self.serial)
++                        self.emit("error", text=result.get("text") or {"no server": "无法连接服务器，请检查本地通道", "timeout": "任务超时", "error": "任务出错", "closed": "连接已关闭"}.get(result["status"], result["status"]), serial=self.serial)
+             self.submit()
+         elif kind == "escape" and data is self.cancelled:
+             self.finish()
+@@ -407,6 +413,16 @@ class Client:
+             self.serial = data["serial"]
+             self.finish(interrupted=kind == "stop")
+             self.emit("stopped", serial=self.serial)
++        elif kind == "cloud":
++            def change():
++                try:
++                    reply = cloud_handler(data["minutes"])
++                except Exception as exc:
++                    reply = dict(text="Colab 操作未确认，请检查连接及实例状态 " + type(exc).__name__)
++                self.events.put(("cloud_reply", reply))
++            threading.Thread(target=change, daemon=True).start()
++        elif kind == "cloud_reply":
++            self.emit("cloud_status", **data)
+         elif kind == "screens":
+             self.screens()
+         elif kind == "report":
+@@ -464,7 +480,7 @@ def main(argv, launch=None):
+                         client.hwnd, client.pid = data["hwnd"], ui.pid
+                         client.screens()
+                         if launch:
+-                            emit("loading", text="Loading Qwen4…")
++                            emit("loading", text="正在加载 Qwen4…")
+                             servers = threading.Thread(target=launch, args=(events, closing, client.hwnd), name="local services")
+                             servers.start()
+                         else:
+diff --git a/live/win/Live.cs b/live/win/Live.cs
+index 71536ea..a42cd1f 100644
+--- a/live/win/Live.cs
++++ b/live/win/Live.cs
+@@ -40,11 +40,13 @@ namespace FlashCUA {
+         readonly DispatcherTimer restoreClicks = new DispatcherTimer();
+         readonly Speech speech;
+         readonly Marks marks = new Marks();
+-        readonly MenuItem pause = new MenuItem { Header = "Pause" };
+-        readonly MenuItem report = new MenuItem { Header = "View report", IsEnabled = false };
+-        readonly MenuItem save = new MenuItem { Header = "Save screenshots", IsCheckable = true };
+-        readonly MenuItem screens = new MenuItem { Header = "Screen" };
+-        readonly MenuItem clear = new MenuItem { Header = "Clear marks" };
++        readonly MenuItem pause = new MenuItem { Header = "暂停" };
++        readonly MenuItem report = new MenuItem { Header = "查看任务报告", IsEnabled = false };
++        readonly MenuItem save = new MenuItem { Header = "保存截图", IsCheckable = true };
++        readonly MenuItem screens = new MenuItem { Header = "显示器" };
++        readonly MenuItem clear = new MenuItem { Header = "清除批注" };
++        readonly MenuItem largeCursor = new MenuItem { Header = "显示大号指针", IsCheckable = true, IsChecked = true };
++        readonly MenuItem useSense = new MenuItem { Header = "使用 SenseVoice 本地听写", IsCheckable = true, IsChecked = true };
+         IntPtr hwnd, previous;
+         double anchorX, anchorY;
+         bool working, paused = true, loading, failed, listening;
+@@ -88,7 +90,7 @@ namespace FlashCUA {
+             dismiss = Part<Button>("Dismiss");
+             microphone = Part<ShapePath>("Microphone");
+             resultIcon = Part<ShapePath>("ResultIcon");
+-            speech = new Speech(window.Dispatcher, Say, VoiceState, level => {
++            speech = new Speech(window.Dispatcher, Say, VoiceState, Caption, level => {
+                 var dot = Part<FrameworkElement>("Level");
+                 dot.Height = dot.Width = Math.Min(26, 14 + level * 0.25);
+             });
+@@ -96,11 +98,12 @@ namespace FlashCUA {
+                 hwnd = new WindowInteropHelper(window).Handle;
+                 HwndSource.FromHwnd(hwnd).AddHook(Hook);
+                 marks.Prepare();
++                marks.PointerEnabled(largeCursor.IsChecked);
+                 Home();
+                 Send(new { kind = "open", hwnd = hwnd.ToInt64() });
+                 new Thread(Read) { IsBackground = true, Name = "Live events" }.Start();
+             };
+-            window.Closed += delegate { speech.Off(); marks.Close(); };
++            window.Closed += delegate { speech.Close(); marks.Close(); };
+             window.SizeChanged += delegate { Place(); };
+             window.PreviewKeyDown += KeyDown;
+             window.Deactivated += delegate {
+@@ -123,6 +126,8 @@ namespace FlashCUA {
+                 if (listening) speech.Off();
+                 else { paused = false; State(); speech.On(); }
+             };
++            captionReset.Interval = TimeSpan.FromSeconds(5);
++            captionReset.Tick += delegate { Caption(speech.SenseVoice ? "SenseVoice · 正在聆听…" : "正在聆听…", ""); };
+             fade.Tick += delegate { Chip(""); };
+             restoreClicks.Tick += delegate { PassClick(false); };
+             dismiss.Click += delegate { Chip(""); GiveBack(); };
+@@ -244,10 +249,11 @@ namespace FlashCUA {
+             text = text.Trim();
+             if (text.Length == 0 || failed) return false;
+             if (!GiveBack()) {
+-                Chip("Select the app you want to control, then try again.", "error");
++                Chip("请先选中要控制的应用，再重试。", "error");
+                 return false;
+             }
+             paused = false;
++            marks.Clear();
+             working = true;
+             State();
+             Chip(loading ? startup + "\n" + text : text);
+@@ -258,7 +264,7 @@ namespace FlashCUA {
+             speech.Off();
+             Send(new { kind = "stop", serial = ++serial });
+             marks.Clear();
+-            Chip("Stopped", "", 3);
++            Chip("已停止", "", 3);
+         }
+         void Pause() {
+             paused = true;
+@@ -266,11 +272,11 @@ namespace FlashCUA {
+             Send(new { kind = "pause", serial = ++serial });
+             marks.Clear();
+             State();
+-            Chip("Paused", "", 3);
++            Chip("已暂停", "", 3);
+             GiveBack();
+         }
+         void State() {
+-            string action = paused ? "Quit Live" : "Pause";
++            string action = paused ? "退出助手" : "暂停";
+             close.ToolTip = action;
+             AutomationProperties.SetName(close, action);
+             pause.IsEnabled = !paused;
+@@ -278,14 +284,26 @@ namespace FlashCUA {
+             stop.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
+             if (!working) PassClick(false);
+         }
++        readonly DispatcherTimer captionReset = new DispatcherTimer();
++        void Caption(string status, string text) {
++            captionReset.Stop();
++            var box = Part<FrameworkElement>("Caption");
++            box.Visibility = listening ? Visibility.Visible : Visibility.Collapsed;
++            Part<TextBlock>("CaptionStatus").Text = status;
++            // Show the newest words without letting a long phrase cover the desktop.
++            int start = Math.Max(0, text.Length - 66);
++            if (start > 0 && Char.IsLowSurrogate(text[start])) start++;
++            Part<TextBlock>("CaptionText").Text = start > 0 ? "…" + text.Substring(start) : text;
++            if (listening && text.Length > 0) captionReset.Start();
++        }
+         void VoiceState(bool on, string problem) {
+             listening = on;
+-            mic.ToolTip = on ? "Stop listening" : "Talk";
++            mic.ToolTip = on ? "停止听写" : "开始语音输入";
+             AutomationProperties.SetName(mic, (string)mic.ToolTip);
+             microphone.Fill = on ? Brushes.White : Brushes.Transparent;
+             Part<FrameworkElement>("Level").Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+             if (problem != null) Chip(problem, "error", 8);
+-            else if (!working) Chip(on ? "Listening…" : "", "", 3);
++            Caption(on ? "正在聆听…" : "", "");
+         }
+         void Chip(string text, string mode = "", int seconds = 0) {
+             fade.Stop();
+@@ -314,16 +332,43 @@ namespace FlashCUA {
+             if (seconds != 0) { fade.Interval = TimeSpan.FromSeconds(seconds); fade.Start(); }
+         }
+ 
++        string idleLabel;
+         void Context() {
+             var menu = new ContextMenu();
++            useSense.IsEnabled = useSense.IsChecked = speech.SenseVoice = File.Exists(Environment.GetEnvironmentVariable("FLASHCUA_ASR_PYTHON"));
++            var power = Part<Button>("Cloud");
++            var idle = new MenuItem { Header = "Colab 空闲后关闭" };
++            var selected = Environment.GetEnvironmentVariable("FLASHCUA_IDLE");
++            if (selected == null) power.Visibility = Visibility.Collapsed;
++            else menu.Items.Add(idle);
++            power.Click += delegate {
++                if (MessageBox.Show(window, "将释放 flashcua-l4 并删除云端临时文件。确定关闭吗？", "关闭 Colab", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
++                    Send(new { kind = "cloud", minutes = -1 });
++            };
++            foreach (int m in new int[] { 15, 30, 60, 120, 240, 0 }) {
++                int minutes = m;
++                var option = new MenuItem { Header = m == 0 ? "永不自动关闭" : m + " 分钟", IsChecked = selected == m.ToString() };
++                option.Click += delegate { Send(new { kind = "cloud", minutes }); };
++                idle.Items.Add(option);
++            }
++            menu.Opened += delegate {
++                foreach (MenuItem item in idle.Items) item.IsChecked = (string)item.Header == idleLabel;
++            };
++            idleLabel = selected == "0" ? "永不自动关闭" : selected + " 分钟";
+             pause.Click += delegate { Pause(); };
+             report.Click += delegate { Send(new { kind = "report" }); };
+             clear.Click += delegate { marks.Clear(); };
+-            var home = new MenuItem { Header = "Center at top" };
++            largeCursor.Click += delegate { marks.PointerEnabled(largeCursor.IsChecked); };
++            useSense.Click += delegate {
++                speech.Off();
++                speech.SenseVoice = useSense.IsChecked;
++                if (!working) Chip(speech.SenseVoice ? "已切换到 SenseVoice，点击麦克风开始" : "已切换到 Windows 听写，点击麦克风开始", "", 4);
++            };
++            var home = new MenuItem { Header = "移至顶部居中" };
+             home.Click += delegate { Home(); };
+-            var quit = new MenuItem { Header = "Quit Live" };
++            var quit = new MenuItem { Header = "退出助手" };
+             quit.Click += delegate { window.Close(); };
+-            foreach (var entry in new object[] { pause, clear, home, screens, save, report, new Separator(), quit })
++            foreach (var entry in new object[] { pause, clear, largeCursor, useSense, home, screens, save, report, new Separator(), quit })
+                 menu.Items.Add(entry);
+             menu.Opened += delegate { clear.IsEnabled = marks.Visible; };
+             window.ContextMenu = menu;
+@@ -351,6 +396,9 @@ namespace FlashCUA {
+             if (d.ContainsKey("serial") && (int)d["serial"] < serial) return;
+             string text = d.ContainsKey("text") ? (string)d["text"] : "";
+             switch (kind) {
++                case "cloud_status":
++                    if (d.ContainsKey("label") && (string)d["label"] != "") idleLabel = (string)d["label"];
++                    Chip(text, "", 6); break;
+                 case "screens": Screens((IList)d["screens"], (int)d["selected"]); break;
+                 case "loading":
+                     loading = true;
+@@ -388,7 +436,7 @@ namespace FlashCUA {
+                     working = false;
+                     marks.Clear();
+                     State();
+-                    Chip(paused ? "Paused" : "Stopped", "", 3);
++                    Chip(paused ? "已暂停" : "已停止", "", 3);
+                     break;
+                 case "result":
+                     working = false;
+diff --git a/live/win/Marks.cs b/live/win/Marks.cs
+index 5f87672..c990a60 100644
+--- a/live/win/Marks.cs
++++ b/live/win/Marks.cs
+@@ -19,6 +19,56 @@ namespace FlashCUA {
+         const double Radius = 14, HalfSize = Radius + 5;
+         static readonly TimeSpan TapDuration = TimeSpan.FromSeconds(.45);
+         readonly TapRing[] taps = new TapRing[3];
++        [StructLayout(LayoutKind.Sequential)]
++        struct Pixel { public int X, Y; }
++        [DllImport("user32.dll")] static extern bool GetCursorPos(out Pixel point);
++        readonly DispatcherTimer follow = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
++        Window pointer;
++        Pixel previous;
++        bool havePosition;
++        long holdUntil;
++
++        public void PointerEnabled(bool enabled) {
++            follow.Stop();
++            if (!enabled) {
++                if (pointer != null) pointer.Hide();
++                return;
++            }
++            if (pointer == null) {
++                var layer = new Canvas { Background = Brushes.Transparent };
++                layer.Children.Add(new Path {
++                    Data = Geometry.Parse("M 5,6 Q 4,3 8,4 L 35,13 Q 41,16 35,19 L 24,23 Q 23,23 22,25 L 19,35 Q 16,41 13,35 Z"),
++                    Fill = Brushes.Black, Stroke = Brushes.White, StrokeThickness = 2.6,
++                    StrokeLineJoin = PenLineJoin.Round,
++                    Effect = new System.Windows.Media.Effects.DropShadowEffect {
++                        Color = Colors.Black, Opacity = .44, BlurRadius = 4, ShadowDepth = 2, Direction = 270
++                    }
++                });
++                pointer = Surface(layer, 46);
++                follow.Tick += delegate { Track(); };
++            }
++            havePosition = false;
++            holdUntil = 0;
++            Track();
++            follow.Start();
++        }
++
++        void Track() {
++            Pixel pos;
++            if (!GetCursorPos(out pos)) return;
++            bool changed = !havePosition || pos.X != previous.X || pos.Y != previous.Y;
++            previous = pos;
++            havePosition = true;
++            // Ignore the automatic return to the user's position after a Live tap.
++            if (changed && System.Diagnostics.Stopwatch.GetTimestamp() >= holdUntil)
++                PlacePointer(pos.X, pos.Y);
++        }
++        void PlacePointer(double x, double y) {
++            var p = ToDips(pointer).Transform(new Point(x, y));
++            pointer.Left = p.X - 5;
++            pointer.Top = p.Y - 4;
++            if (!pointer.IsVisible) pointer.Show();
++        }
+         public bool Visible {
+             get { return window != null && (window.IsVisible || Array.Exists(taps, tap => tap.Active)); }
+         }
+@@ -99,6 +149,12 @@ namespace FlashCUA {
+             var b = (IList)d["box"];
+             var v = (IList)d["points"];
+             Prepare();
++            if (follow.IsEnabled && (kind == "click" || kind == "cursor")) {
++                holdUntil = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency / 4;
++                PlacePointer((int)b[0] + Convert.ToDouble(v[0]) * ((int)b[2] - 1),
++                             (int)b[1] + Convert.ToDouble(v[1]) * ((int)b[3] - 1));
++            }
++            if (kind == "cursor") return;
+             var tap = kind == "click" ? Array.Find(taps, t => !t.Active) : null;
+             if (tap != null) {
+                 tap.Show((int)b[0] + Convert.ToDouble(v[0]) * (int)b[2],
+@@ -144,8 +200,7 @@ namespace FlashCUA {
+                 item = layer;
+             }
+             canvas.Children.Add(item);
+-            if (kind == "note") return;
+-            var expiry = new DispatcherTimer { Interval = kind == "click" ? TapDuration : TimeSpan.FromSeconds(5) };
++            var expiry = new DispatcherTimer { Interval = kind == "click" ? TapDuration : TimeSpan.FromSeconds(kind == "note" ? 8 : 5) };
+             expiry.Tick += delegate {
+                 expiry.Stop();
+                 canvas.Children.Remove(item);
+@@ -162,6 +217,8 @@ namespace FlashCUA {
+         }
+ 
+         public void Close() {
++            follow.Stop();
++            if (pointer != null) { pointer.Close(); pointer = null; }
+             if (window == null) return;
+             Clear();
+             foreach (var tap in taps) tap.Close();
+diff --git a/live/win/Pill.xaml b/live/win/Pill.xaml
+index d6d5f42..b044b78 100644
+--- a/live/win/Pill.xaml
++++ b/live/win/Pill.xaml
+@@ -3,7 +3,7 @@
+         Title="FlashCUA Live" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="True"
+         ShowActivated="False" Topmost="True" Background="Transparent" AllowsTransparency="True"
+         SizeToContent="WidthAndHeight" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal"
+-        FontFamily="Segoe UI" Foreground="#F4F6FB" FontSize="14">
++        FontFamily="Microsoft YaHei UI, Segoe UI" Foreground="#F4F6FB" FontSize="14">
+   <Window.Resources>
+     <Style TargetType="Button">
+       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+@@ -49,10 +49,10 @@
+       <Border x:Name="Surface" Style="{StaticResource Glass}" CornerRadius="20"/>
+       <Border x:Name="FocusRing" BorderBrush="#438EFF" BorderThickness="2" CornerRadius="20" Opacity="0" IsHitTestVisible="False"/>
+       <Grid Margin="16,7,9,7">
+-        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
++        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+         <Grid Margin="0,0,8,0">
+-          <TextBlock x:Name="Hint" Text="Control computer" Foreground="#BBC0C9" VerticalAlignment="Center" Margin="2,0,0,0" IsHitTestVisible="False"/>
+-          <TextBox x:Name="Instruction" AutomationProperties.Name="Control computer" AcceptsReturn="True" TextWrapping="Wrap"
++          <TextBlock x:Name="Hint" Text="输入指令，回车发送" Foreground="#BBC0C9" VerticalAlignment="Center" Margin="2,0,0,0" IsHitTestVisible="False"/>
++          <TextBox x:Name="Instruction" AutomationProperties.Name="输入指令，回车发送" AcceptsReturn="True" TextWrapping="Wrap"
+                    MinLines="1" MaxLines="8" VerticalContentAlignment="Center" VerticalAlignment="Stretch" Padding="0"
+                    Background="Transparent" BorderThickness="0" BorderBrush="Transparent" Foreground="#FAFAFC"
+                    SelectionBrush="#397DDD" CaretBrush="White" FocusVisualStyle="{x:Null}" MaxLength="8192">
+@@ -63,7 +63,10 @@
+             </TextBox.Template>
+           </TextBox>
+         </Grid>
+-        <Button x:Name="Mic" Grid.Column="1" AutomationProperties.Name="Talk" ToolTip="Talk" VerticalAlignment="Bottom">
++        <Button x:Name="Cloud" Grid.Column="3" ToolTip="关闭 Colab 实例（右键助手可设置空闲时间）" AutomationProperties.Name="关闭 Colab" Margin="5,0,0,0" VerticalAlignment="Bottom">
++          <Path Stroke="#FFAF98" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M8,1 L8,8 M4,4 A6.5,6.5 0 1 0 12,4"/>
++        </Button>
++        <Button x:Name="Mic" Grid.Column="1" AutomationProperties.Name="开始语音输入" ToolTip="开始语音输入" VerticalAlignment="Bottom">
+           <Grid Width="26" Height="26">
+             <Ellipse x:Name="Level" Fill="#44FFFFFF" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+             <Path x:Name="Microphone" Data="M 5,6 V 2.8 A 2.8,2.8 0 0 1 10.6,2.8 V 7 A 2.8,2.8 0 0 1 5,7 Z M 2.6,6.3 V 7 A 5.2,5.2 0 0 0 13,7 V 6.3 M 7.8,12.2 V 15.1 M 5.5,15.1 H 10.1"
+@@ -72,15 +75,23 @@
+           </Grid>
+         </Button>
+         <Button x:Name="Stop" Grid.Column="2" Margin="8,0,0,0" Visibility="Collapsed" Background="White" VerticalAlignment="Bottom"
+-                AutomationProperties.Name="Stop" ToolTip="Stop (Esc)">
++                AutomationProperties.Name="停止" ToolTip="停止 (Esc)">
+           <Rectangle Fill="#111319" Width="10" Height="10" RadiusX="2.5" RadiusY="2.5"/>
+         </Button>
+       </Grid>
+       <Button x:Name="Close" Background="#F2383B42" Width="22" Height="22" HorizontalAlignment="Left" VerticalAlignment="Top"
+-              Margin="-7,-7,0,0" Opacity="0" IsHitTestVisible="False" AutomationProperties.Name="Quit Live" ToolTip="Quit Live">
++              Margin="-7,-7,0,0" Opacity="0" IsHitTestVisible="False" AutomationProperties.Name="退出助手" ToolTip="退出助手">
+         <Path Stroke="#EEF1F8" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M1,1 L8,8 M8,1 L1,8"/>
+       </Button>
+     </Grid>
++    <Border x:Name="Caption" Style="{StaticResource Glass}" Visibility="Collapsed"
++            Margin="0,7,0,0" CornerRadius="12" Padding="12,7" HorizontalAlignment="Center" IsHitTestVisible="False">
++      <StackPanel Orientation="Horizontal">
++        <TextBlock x:Name="CaptionStatus" FontSize="12" Foreground="#8CDEFF" VerticalAlignment="Center"/>
++        <TextBlock x:Name="CaptionText" FontSize="14" Foreground="White" Margin="9,0,0,0"
++                   MaxWidth="350" TextWrapping="Wrap" VerticalAlignment="Center"/>
++      </StackPanel>
++    </Border>
+     <Border x:Name="Chip" Style="{StaticResource Glass}" Visibility="Collapsed" Margin="0,8,0,0" CornerRadius="14"
+             Padding="13,7,13,7" HorizontalAlignment="Center">
+       <Grid>
+@@ -91,7 +102,7 @@
+                  Background="Transparent" BorderThickness="0" Padding="0" MaxWidth="350" FontSize="13" FontWeight="Medium"
+                  VerticalContentAlignment="Center" TextWrapping="Wrap" MaxLines="14" VerticalScrollBarVisibility="Auto"/>
+         <Button x:Name="Dismiss" Grid.Column="2" Height="18" Width="18" Margin="7,1,-5,0" VerticalAlignment="Top"
+-                AutomationProperties.Name="Dismiss" ToolTip="Dismiss" Visibility="Collapsed">
++                AutomationProperties.Name="关闭消息" ToolTip="关闭消息" Visibility="Collapsed">
+           <Path Stroke="#DDFFFFFF" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M1,1 L7,7 M7,1 L1,7"/>
+         </Button>
+       </Grid>
+diff --git a/live/win/Speech.cs b/live/win/Speech.cs
+index a964bda..1595212 100644
+--- a/live/win/Speech.cs
++++ b/live/win/Speech.cs
+@@ -2,6 +2,9 @@ using System;
+ using System.Speech.Recognition;
+ using System.Threading.Tasks;
+ using System.Windows.Threading;
++using System.Diagnostics;
++using System.IO;
++using System.Web.Script.Serialization;
+ 
+ namespace FlashCUA {
+     // Local dictation. No audio leaves the PC. Device start and shutdown can
+@@ -11,10 +14,81 @@ namespace FlashCUA {
+         readonly Func<string, bool> say;
+         readonly Action<bool, string> state;
+         readonly Action<int> level;
++        readonly Action<string, string> caption;
+         SpeechRecognitionEngine engine;
+         int epoch;
+-        public Speech(Dispatcher ui, Func<string, bool> say, Action<bool, string> state, Action<int> level) {
+-            this.ui = ui; this.say = say; this.state = state; this.level = level;
++        Process worker;
++        bool localActive, ready;
++        public bool SenseVoice = true;
++        readonly JavaScriptSerializer decoder = new JavaScriptSerializer();
++
++        void StartLocal(int id) {
++            string folder = Environment.GetEnvironmentVariable("FLASHCUA_ASR_DIR") ?? Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(Speech).Assembly.Location), @"..\..\..\FlashCUA-Bridge"));
++            if (worker == null || worker.HasExited) {
++                var p = new Process();
++                p.StartInfo = new ProcessStartInfo(Environment.GetEnvironmentVariable("FLASHCUA_ASR_PYTHON"), "-X utf8 -u sensevoice.py") {
++                    WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
++                    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
++                };
++                p.OutputDataReceived += (sender, data) => {
++                    string line = data.Data;
++                    ui.BeginInvoke(new Action(() => {
++                        if (p != worker) return;
++                        if (line == null) {
++                            worker = null;
++                            p.Dispose();
++                            if (localActive) Off("本地语音进程已退出，请重试或切换到 Windows 听写。");
++                        } else if (localActive) LocalMessage(line);
++                    }));
++                };
++                // The engine prints diagnostic output on stderr. Never forward it as a command.
++                p.ErrorDataReceived += delegate { };
++                p.Start();
++                worker = p;
++                p.BeginOutputReadLine();
++                p.BeginErrorReadLine();
++            }
++            ready = false;
++            localActive = true;
++            caption("正在加载 SenseVoice…", "");
++            worker.StandardInput.WriteLine("on " + id);
++        }
++
++        void LocalMessage(string line) {
++            if (!line.StartsWith("[")) return;
++            string[] data;
++            try { data = decoder.Deserialize<string[]>(line); } catch (Exception) { return; }
++            if (data == null || data.Length != 2 || data[1] == null) return;
++            string text = data[1];
++            if (data[0] == "error") {
++                Off("本地语音识别失败（" + text + "）。请检查麦克风，或右键取消勾选 SenseVoice。");
++                return;
++            }
++            if (data[0] == "ready" && text == epoch.ToString()) {
++                ready = true;
++                caption("SenseVoice · 正在聆听…", "");
++                return;
++            }
++            if (!ready) return;
++            switch (data[0]) {
++                case "level": int n; if (Int32.TryParse(text, out n)) level(n); break;
++                case "speech": caption("识别中…", ""); break;
++                case "partial": caption("识别中", text); break;
++                case "reject": caption("未发送", text); break;
++                case "final": if (!String.IsNullOrWhiteSpace(text)) caption(say(text) ? "已提交" : "未发送", text); break;
++            }
++        }
++        public void Close() {
++            Off();
++            if (worker != null) {
++                var p = worker;
++                worker = null;
++                try { if (!p.HasExited) p.Kill(); } catch (InvalidOperationException) { }
++                p.Dispose();
++            }
++        }
++        public Speech(Dispatcher ui, Func<string, bool> say, Action<bool, string> state, Action<string, string> caption, Action<int> level) {
++            this.ui = ui; this.say = say; this.state = state; this.level = level; this.caption = caption;
+         }
+ 
+         internal static SpeechRecognitionEngine Dictation() {
+@@ -31,6 +105,7 @@ namespace FlashCUA {
+             int id = ++epoch;
+             state(true, null);
+             try {
++                if (SenseVoice) { StartLocal(id); return; }
+                 var s = await Task.Run(() => {
+                     var e = Dictation();
+                     try { e.SetInputToDefaultAudioDevice(); return e; }
+@@ -41,20 +116,39 @@ namespace FlashCUA {
+                 s.AudioLevelUpdated += (sender, args) => ui.BeginInvoke(new Action(() => {
+                     if (epoch == id) level(args.AudioLevel);
+                 }));
++                s.SpeechHypothesized += (sender, args) => ui.BeginInvoke(new Action(() => {
++                    if (epoch == id && args.Result != null && args.Result.Text.Length > 0)
++                        caption("识别中", args.Result.Text);
++                }));
++                s.SpeechRecognitionRejected += (sender, args) => ui.BeginInvoke(new Action(() => {
++                    if (epoch == id) caption("未发送", "没听清，请再说一遍");
++                }));
+                 s.SpeechRecognized += (sender, args) => ui.BeginInvoke(new Action(() => {
+-                    if (epoch == id && args.Result.Confidence >= .5) say(args.Result.Text);
++                    if (epoch != id) return;
++                    if (args.Result == null || args.Result.Confidence < .5) {
++                        caption("未发送", args.Result == null || String.IsNullOrWhiteSpace(args.Result.Text) ? "没听清，请再说一遍" : "可能听错了，请重说。“" + args.Result.Text + "”");
++                        return;
++                    }
++                    string words = args.Result.Text;
++                    caption(say(words) ? "已提交" : "未发送", words);
+                 }));
+                 s.RecognizeCompleted += (sender, args) => ui.BeginInvoke(new Action(() => {
+-                    if (epoch == id) Off("The microphone stopped. Click the mic to try again.");
++                    if (epoch == id) Off("麦克风已停止，请点击麦克风重试。");
+                 }));
+                 s.RecognizeAsync(RecognizeMode.Multiple);
+             } catch (Exception e) {
+-                if (epoch == id) Off("Microphone unavailable. " + e.Message + " You can still type.");
++                if (epoch == id) Off("麦克风不可用。" + e.Message + " 仍可使用键盘输入。");
+             }
+         }
+ 
+         public void Off(string problem = null) {
+             ++epoch;
++            if (localActive) {
++                localActive = ready = false;
++                try { if (worker != null && !worker.HasExited) worker.StandardInput.WriteLine("off"); }
++                catch (IOException) { }
++                catch (InvalidOperationException) { }
++            }
+             var old = engine;
+             engine = null;
+             state(false, problem);
