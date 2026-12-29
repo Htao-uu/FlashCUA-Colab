@@ -14,9 +14,10 @@ def init():
     global np, asr, vad
     import numpy as np
     from funasr import AutoModel
-    root = Path(sys.executable).parent/'modelscope_cache/models'
+    root = Path(os.environ.get('FLASHCUA_ASR_MODELS',Path(sys.executable).parent/'modelscope_cache/models'))
     def model(name):
-        p=root/('iic--'+name)/'snapshots/master'
+        dirs = (root/name, root/'iic'/name, root/('iic--'+name)/'snapshots/master')
+        p = next((d for d in dirs if (d/'model.pt').is_file()),dirs[0])
         if not (p/'model.pt').is_file(): raise FileNotFoundError(name)
         return AutoModel(model=str(p), device='cpu', disable_update=True, disable_pbar=True, ncpu=4, disable_log=True)
     asr=model('SenseVoiceSmall')

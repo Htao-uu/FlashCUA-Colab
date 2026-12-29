@@ -1,4 +1,4 @@
-"""Runtime lifecycle for a dedicated FlashCUA Colab notebook or MCP session."""
+"""Runtime lifecycle for a dedicated FlashCUA Colab MCP session."""
 import json
 import os
 import subprocess

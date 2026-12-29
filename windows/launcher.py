@@ -9,22 +9,30 @@ import time
 from pathlib import Path
 from cloud import Colab, NAME, validate
 
-HERE = Path(__file__).resolve().parent
+FROZEN = getattr(sys, 'frozen', False)
+HERE = Path(sys._MEIPASS) / 'windows' if FROZEN else Path(__file__).resolve().parent
 ROOT = HERE.parent
 SRC = Path(os.environ.get('FLASHCUA_SRC', ROOT / 'flash-src'))
+if FROZEN:
+    SRC = ROOT
+    os.environ['LIVENET_LIB'] = str(ROOT/'livenet.dll')
 HOME = Path(os.environ['LOCALAPPDATA']) / 'FlashCUA-Colab'
 PREFS = HOME / 'settings.json'
 OPTIONS = (60, 15, 30, 120, 240, 0)
 
 
 def settings():
+    import ctypes
+    force = FROZEN and bool(ctypes.windll.user32.GetAsyncKeyState(0x10) & 0x8000)
     HOME.mkdir(exist_ok=True, parents=True)
     prefs = json.loads(PREFS.read_text('utf8')) if PREFS.exists() else {}
-    if '--settings' in sys.argv or not Path(prefs.get('file','')).is_file():
+    if force or '--settings' in sys.argv or not Path(prefs.get('file','')).is_file():
         import tkinter as tk
         from tkinter import filedialog, ttk, messagebox
         win = tk.Tk()
         win.title('FlashCUA · Google Colab')
+        win.resizable(False, False)
+        ttk.Style(win).configure('.', font=('Microsoft YaHei UI',10))
         box = ttk.Frame(win, padding=20)
         box.pack()
         path = tk.StringVar(value=prefs.get('file',''))
@@ -38,6 +46,19 @@ def settings():
         ttk.Combobox(box,textvariable=idle,values=OPTIONS,width=8,state='readonly').grid(row=2,column=1)
         ttk.Checkbutton(box,text='授权后自动创建并部署专用 L4（会消耗自己的 Colab 额度）',
                         variable=auto).grid(row=3,columnspan=2,sticky='w')
+        asr = tk.StringVar(value=prefs.get('asr',''))
+        models = tk.StringVar(value=prefs.get('models',''))
+        ttk.Separator(box).grid(row=4,columnspan=2,sticky='ew',pady=14)
+        ttk.Label(box,text='可选 · SenseVoiceSmall 本地听写（留空使用 Windows 听写）').grid(row=5,columnspan=2,sticky='w')
+        def choose(var,folder=False):
+            value = filedialog.askdirectory() if folder else filedialog.askopenfilename(filetypes=[('Python','python.exe')])
+            if value:
+                var.set(value)
+        ttk.Entry(box,textvariable=asr,width=55).grid(row=6,column=0,sticky='ew',pady=4)
+        ttk.Button(box,text='选择 Python',command=lambda: choose(asr)).grid(row=6,column=1)
+        ttk.Entry(box,textvariable=models,width=55).grid(row=7,column=0,sticky='ew')
+        ttk.Button(box,text='模型目录',command=lambda: choose(models,True)).grid(row=7,column=1)
+        ttk.Button(box,text='恢复 Windows 听写',command=lambda: (asr.set(''),models.set(''))).grid(row=8,column=0,sticky='w',pady=6)
         saved = []
         def save():
             try:
@@ -48,11 +69,20 @@ def settings():
             except Exception:
                 messagebox.showerror('配置未完成','请选择仓库外有效的 Google 桌面 OAuth JSON。')
                 return
-            prefs.update(file=str(p),idle=int(idle.get()),auto=auto.get())
+            if asr.get() or models.get():
+                if not Path(asr.get()).is_file() or Path(asr.get()).name.lower()!='python.exe' or not Path(models.get()).is_dir() or not models.get():
+                    messagebox.showerror('配置未完成','请同时选择 FunASR 的 python.exe 和模型目录，或恢复 Windows 听写。')
+                    return
+            prefs.update(asr=asr.get(),models=models.get(),file=str(p),idle=int(idle.get()),auto=auto.get())
             PREFS.write_text(json.dumps(prefs),'utf8')
             saved.append(True)
             win.destroy()
-        ttk.Button(box,text='保存并连接',command=save).grid(row=4,columnspan=2,pady=(16,0))
+        def shutdown():
+            if '--shutdown' not in sys.argv:
+                sys.argv.append('--shutdown')
+            save()
+        ttk.Button(box,text='仅关闭云端实例…',command=shutdown).grid(row=9,column=0,sticky='w',pady=(16,0))
+        ttk.Button(box,text='保存并连接',command=save).grid(row=9,column=1,pady=(16,0))
         win.mainloop()
         if not saved:
             sys.exit()
@@ -115,6 +145,11 @@ print('KERNEL='+pathlib.Path(ipykernel.get_connection_file()).stem.removeprefix(
 
 def main():
     prefs, config = settings()
+    if prefs.get('asr'):
+        os.environ.update(FLASHCUA_ASR_PYTHON=prefs['asr'], FLASHCUA_ASR_MODELS=prefs['models'],
+                          FLASHCUA_ASR_DIR=str(HERE))
+    if FROZEN:
+        os.environ['LIVE_RUN'] = str(HOME/'runs')
     api = Colab(config)
     lock = threading.Lock()
     def control(minutes):
@@ -141,7 +176,8 @@ def main():
     os.chdir(SRC)
     sys.path.insert(0,str(SRC/'live'))
     import panel, wire
-    if not all((SRC/'.target/release'/n).is_file() for n in ('LivePanel.exe','livenet.dll','livecapture.dll')):
+    native = ROOT if FROZEN else SRC/'.target/release'
+    if not all((native/n).is_file() for n in ('LivePanel.exe','livenet.dll','livecapture.dll')):
         raise ValueError('请先完成本地编译')
     api.ensure(prefs['auto'])
     try:
@@ -158,7 +194,8 @@ def main():
         time.sleep(1.5)
         return link
     wire.Net.connect = warm
-    proc = subprocess.Popen([sys.executable,'-u',HERE/'bridge.py'], stdin=subprocess.PIPE,
+    child = [sys.executable, '--bridge'] if FROZEN else [sys.executable,'-u',HERE/'bridge.py']
+    proc = subprocess.Popen(child, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE,text=True)
     try:
         proc.stdin.write(json.dumps(conf)+'\n')
@@ -179,10 +216,31 @@ def main():
 
 
 if __name__ == '__main__':
+    if '--bridge' in sys.argv:
+        import bridge
+        sys.exit(0)
+    if FROZEN and '--self-check' in sys.argv:
+        import tkinter, panel, wire, win32gui, win32event, websocket, win32desk, cli
+        from tkinter import ttk
+        root = tkinter.Tk()
+        root.withdraw()
+        ttk.Button(root,text='检查')
+        root.destroy()
+        wire.Net(cli.library())
+        win32desk.native()
+        for f in (ROOT/'deploy.sh', ROOT/'runtime.py', ROOT/'LivePanel.exe', ROOT/'prompt.txt',
+                  HERE/'sensevoice.py', HERE/'colab_bridge.py'):
+            assert f.stat().st_size > 0
+        print('FlashCUA offline check OK')
+        sys.exit(0)
+    if FROZEN:
+        print('FlashCUA · 按住 Shift 启动可重新设置。请保留此窗口。', flush=True)
     try:
         sys.exit(main())
     except Exception as exc:
         print('连接或部署未完成',type(exc).__name__)
         if type(exc) in (RuntimeError,ValueError,ConnectionError):
             print(str(exc))
+        if FROZEN:
+            input('按回车退出。按住 Shift 重新启动可修改设置或关闭实例。')
         sys.exit(1)
