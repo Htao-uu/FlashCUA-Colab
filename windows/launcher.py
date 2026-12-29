@@ -46,10 +46,11 @@ def settings():
         ttk.Combobox(box,textvariable=idle,values=OPTIONS,width=8,state='readonly').grid(row=2,column=1)
         ttk.Checkbutton(box,text='授权后自动创建并部署专用 L4（会消耗自己的 Colab 额度）',
                         variable=auto).grid(row=3,columnspan=2,sticky='w')
+        ttk.Label(box,text='点击麦克风后，云端模式将音频发送到自己的 Colab 实例。').grid(row=10,columnspan=2,sticky='w',pady=(10,0))
         asr = tk.StringVar(value=prefs.get('asr',''))
         models = tk.StringVar(value=prefs.get('models',''))
         ttk.Separator(box).grid(row=4,columnspan=2,sticky='ew',pady=14)
-        ttk.Label(box,text='可选 · SenseVoiceSmall 本地听写（留空使用 Windows 听写）').grid(row=5,columnspan=2,sticky='w')
+        ttk.Label(box,text='默认用 Colab CPU 听写 · 可选配置本地 SenseVoiceSmall').grid(row=5,columnspan=2,sticky='w')
         def choose(var,folder=False):
             value = filedialog.askdirectory() if folder else filedialog.askopenfilename(filetypes=[('Python','python.exe')])
             if value:
@@ -58,7 +59,7 @@ def settings():
         ttk.Button(box,text='选择 Python',command=lambda: choose(asr)).grid(row=6,column=1)
         ttk.Entry(box,textvariable=models,width=55).grid(row=7,column=0,sticky='ew')
         ttk.Button(box,text='模型目录',command=lambda: choose(models,True)).grid(row=7,column=1)
-        ttk.Button(box,text='恢复 Windows 听写',command=lambda: (asr.set(''),models.set(''))).grid(row=8,column=0,sticky='w',pady=6)
+        ttk.Button(box,text='清空本地配置',command=lambda: (asr.set(''),models.set(''))).grid(row=8,column=0,sticky='w',pady=6)
         saved = []
         def save():
             try:
@@ -71,7 +72,7 @@ def settings():
                 return
             if asr.get() or models.get():
                 if not Path(asr.get()).is_file() or Path(asr.get()).name.lower()!='python.exe' or not Path(models.get()).is_dir() or not models.get():
-                    messagebox.showerror('配置未完成','请同时选择 FunASR 的 python.exe 和模型目录，或恢复 Windows 听写。')
+                    messagebox.showerror('配置未完成','请同时选择 FunASR 的 python.exe 和模型目录，或清空本地配置。')
                     return
             prefs.update(asr=asr.get(),models=models.get(),file=str(p),idle=int(idle.get()),auto=auto.get())
             PREFS.write_text(json.dumps(prefs),'utf8')
@@ -129,6 +130,20 @@ finally:
         if not status.endswith('READY'):
             print('完整日志位于 /content/flashcua-deploy.log')
             raise RuntimeError('部署失败，可重新运行或使用关闭实例脚本')
+    print('准备 Colab CPU 语音引擎…',flush=True)
+    asr = (HERE/'cloud_speech.py').read_text('utf8')
+    setup = (HERE/'speech_setup.sh').read_text('utf8')
+    status = api.run(f'''
+import subprocess, pathlib
+d = pathlib.Path('/content/flash-speech')
+d.mkdir(exist_ok=True)
+(d/'cloud_speech.py').write_text({asr!r})
+with (d/'setup.log').open('w') as log:
+    rc = subprocess.run(['bash','-c',{setup!r}], stdout=log, stderr=subprocess.STDOUT).returncode
+print('ASR_OK' if rc==0 else 'ASR_FAIL')
+''')
+    if not status.endswith('ASR_OK'):
+        print('云端语音加载失败，可在右键菜单选择已配置的本地 SenseVoice，或使用键盘。')
     code = (HERE/'colab_bridge.py').read_text('utf8')
     result = api.run(f"""import sys, ipykernel
 sys.path.insert(0,'/content')
@@ -183,7 +198,7 @@ def main():
     try:
         conf = deploy(api,prefs)
     except BaseException:
-        print('请检查云端实例。可用 shutdown.cmd 手动释放。')
+        print('请检查云端实例。按住 Shift 重新启动可手动释放。')
         raise
     os.environ.update(LIVE_KEY=conf['key'], FLASHCUA_ASR_DIR=os.getenv('FLASHCUA_ASR_DIR',str(HERE)),
                       FLASHCUA_IDLE=str(prefs['idle']))
@@ -199,17 +214,25 @@ def main():
                             stdout=subprocess.PIPE,text=True)
     try:
         proc.stdin.write(json.dumps(conf)+'\n')
-        proc.stdin.close()
+        proc.stdin.flush()
         for line in proc.stdout:
             if line.startswith('READY '):
                 break
         else:
             raise ConnectionError('通道建立失败，请重启客户端')
-        def drain():
-            for line in proc.stdout:
-                print(line.rstrip())
-            print("云端通道已断开，请检查实例状态。")
-        threading.Thread(target=drain,daemon=True).start()
+        def mic(data):
+            proc.stdin.write(('on '+str(data['epoch']) if data['enabled'] else 'off')+'\n')
+            proc.stdin.flush()
+        def drain(events):
+            def read():
+                for line in proc.stdout:
+                    if line.startswith('ASR '):
+                        epoch,kind,text = json.loads(line[4:])
+                        events.put(('voice_reply',dict(epoch=epoch,what=kind,text=text)))
+                events.put(('voice_reply',dict(epoch=-1,what='error',text='通道已断开')))
+            threading.Thread(target=read,daemon=True).start()
+        panel.mic_handler = mic
+        panel.mic_listen = drain
         return panel.main(['--relay','127.0.0.1:19002'])
     finally:
         proc.terminate()
@@ -221,6 +244,10 @@ if __name__ == '__main__':
         sys.exit(0)
     if FROZEN and '--self-check' in sys.argv:
         import tkinter, panel, wire, win32gui, win32event, websocket, win32desk, cli
+        import sounddevice, voice_client
+        opus = voice_client.Encoder()
+        assert len(opus.encode(bytes(3200))) == 5
+        opus.close()
         from tkinter import ttk
         root = tkinter.Tk()
         root.withdraw()
@@ -229,7 +256,7 @@ if __name__ == '__main__':
         wire.Net(cli.library())
         win32desk.native()
         for f in (ROOT/'deploy.sh', ROOT/'runtime.py', ROOT/'LivePanel.exe', ROOT/'prompt.txt',
-                  HERE/'sensevoice.py', HERE/'colab_bridge.py'):
+                  HERE/'sensevoice.py', HERE/'colab_bridge.py', HERE/'cloud_speech.py', HERE/'speech_setup.sh'):
             assert f.stat().st_size > 0
         print('FlashCUA offline check OK')
         sys.exit(0)

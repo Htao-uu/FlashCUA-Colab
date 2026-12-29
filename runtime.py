@@ -39,6 +39,9 @@ def monitor():
             if (cfg.get("kernel") and Path(f"/proc/{cfg['kernel']}").exists()
                     and time.time() - last < 10800):
                 continue
+            speech = ROOT / '.flash-speech-activity'
+            if speech.exists():
+                last = max(last, speech.stat().st_mtime)
             current = ROOT / "flash35-current"
             if current.exists():
                 run = Path(current.read_text().strip())

@@ -22,10 +22,10 @@ args = [sys.executable,'-m','PyInstaller','--noconfirm','--onefile','--noupx',
         '--specpath',work,'--workpath',work,'--distpath',root/'dist',
         '--hidden-import','win32timezone','--hidden-import','mss.windows',
         '--copy-metadata','google-auth-oauthlib','--copy-metadata','google-auth']
-for dll in [net,native/'livecapture.dll',native/'LivePanel.exe']:
+for dll in [net,here/'libopus-0.x64.dll',native/'livecapture.dll',native/'LivePanel.exe']:
     args += ['--add-binary',f'{dll};.']
 for data in [root/'deploy.sh',root/'runtime.py',root/'LICENSE',root/'NOTICE',live/'prompt.txt']:
     args += ['--add-data',f'{data};.']
-for data in ['sensevoice.py','colab_bridge.py']:
+for data in ['sensevoice.py','colab_bridge.py','cloud_speech.py','speech_setup.sh']:
     args += ['--add-data',f'{here/data};windows']
 subprocess.run([*args,here/'launcher.py'],cwd=root,check=True)

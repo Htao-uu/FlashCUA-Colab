@@ -1,5 +1,5 @@
 diff --git a/live/panel.py b/live/panel.py
-index 0aae48b..97acc91 100644
+index 0aae48b..08a2b97 100644
 --- a/live/panel.py
 +++ b/live/panel.py
 @@ -41,7 +41,7 @@ class DesktopHands(win.Hands):
@@ -10,7 +10,7 @@ index 0aae48b..97acc91 100644
 +                raise RuntimeError("输入焦点已回到助手，已松开按键和鼠标。")
              self._gap(20)
              super()._guard()
- 
+
 @@ -55,7 +55,7 @@ class DesktopHands(win.Hands):
              win32gui.SendMessageTimeout(self.panel, 0x8002, 2, 0, 2, 200)
              target = super()._tap_target(x, y)
@@ -18,7 +18,7 @@ index 0aae48b..97acc91 100644
 -                raise RuntimeError("Live could not reach the app under the bar.")
 +                raise RuntimeError("无法操作悬浮栏下方的应用，请先移开悬浮栏。")
          return target
- 
+
      def _button(self, button, down):
 @@ -71,7 +71,7 @@ class DesktopHands(win.Hands):
                      win32gui.SendMessageTimeout(self.panel, 0x8002, 1, 0, 2, 200)
@@ -32,7 +32,7 @@ index 0aae48b..97acc91 100644
 @@ -83,6 +83,12 @@ class DesktopHands(win.Hands):
          x, y = self.at
          return (point.x - self.desk.left - x) ** 2 + (point.y - self.desk.top - y) ** 2 <= 4
- 
+
 +    def _move(self, p):
 +        super()._move(p)
 +        if self.draw:
@@ -49,7 +49,7 @@ index 0aae48b..97acc91 100644
 -        self.emit("screens", screens=[f"Screen {i}  ·  {m['width']} × {m['height']}"
 +        self.emit("screens", screens=[f"显示器 {i}  ·  {m['width']} × {m['height']}"
                                        for i, m in enumerate(screens, 1)], selected=selected)
- 
+
      def arm(self):
 @@ -381,7 +387,7 @@ class Client:
                  return
@@ -69,10 +69,17 @@ index 0aae48b..97acc91 100644
              self.submit()
          elif kind == "escape" and data is self.cancelled:
              self.finish()
-@@ -407,6 +413,16 @@ class Client:
+@@ -407,6 +413,23 @@ class Client:
              self.serial = data["serial"]
              self.finish(interrupted=kind == "stop")
              self.emit("stopped", serial=self.serial)
++        elif kind == "microphone":
++            try:
++                mic_handler(data)
++            except (OSError, NameError, ValueError):
++                self.emit("voice_reply",epoch=-1,what="error",text="语音通道不可用")
++        elif kind == "voice_reply":
++            self.emit("voice_reply", **data)
 +        elif kind == "cloud":
 +            def change():
 +                try:
@@ -86,7 +93,16 @@ index 0aae48b..97acc91 100644
          elif kind == "screens":
              self.screens()
          elif kind == "report":
-@@ -464,7 +480,7 @@ def main(argv, launch=None):
+@@ -453,6 +476,8 @@ def main(argv, launch=None):
+                 events.put(("quit", None))
+
+         client = Client(args, emit, events, launch is not None)
++        if "mic_listen" in globals():
++            mic_listen(events)
+         threading.Thread(target=listen, name="Live panel", daemon=True).start()
+         try:
+             while True:
+@@ -464,7 +489,7 @@ def main(argv, launch=None):
                          client.hwnd, client.pid = data["hwnd"], ui.pid
                          client.screens()
                          if launch:
@@ -96,7 +112,7 @@ index 0aae48b..97acc91 100644
                              servers.start()
                          else:
 diff --git a/live/win/Live.cs b/live/win/Live.cs
-index 71536ea..a42cd1f 100644
+index 71536ea..b54c2c9 100644
 --- a/live/win/Live.cs
 +++ b/live/win/Live.cs
 @@ -40,11 +40,13 @@ namespace FlashCUA {
@@ -118,7 +134,7 @@ index 71536ea..a42cd1f 100644
          IntPtr hwnd, previous;
          double anchorX, anchorY;
          bool working, paused = true, loading, failed, listening;
-@@ -88,7 +90,7 @@ namespace FlashCUA {
+@@ -88,19 +90,21 @@ namespace FlashCUA {
              dismiss = Part<Button>("Dismiss");
              microphone = Part<ShapePath>("Microphone");
              resultIcon = Part<ShapePath>("ResultIcon");
@@ -127,7 +143,8 @@ index 71536ea..a42cd1f 100644
                  var dot = Part<FrameworkElement>("Level");
                  dot.Height = dot.Width = Math.Min(26, 14 + level * 0.25);
              });
-@@ -96,11 +98,12 @@ namespace FlashCUA {
++            speech.Cloud = (enabled, epoch) => Send(new { kind = "microphone", enabled, epoch });
+             window.SourceInitialized += delegate {
                  hwnd = new WindowInteropHelper(window).Handle;
                  HwndSource.FromHwnd(hwnd).AddHook(Hook);
                  marks.Prepare();
@@ -141,16 +158,16 @@ index 71536ea..a42cd1f 100644
              window.SizeChanged += delegate { Place(); };
              window.PreviewKeyDown += KeyDown;
              window.Deactivated += delegate {
-@@ -123,6 +126,8 @@ namespace FlashCUA {
+@@ -123,6 +127,8 @@ namespace FlashCUA {
                  if (listening) speech.Off();
                  else { paused = false; State(); speech.On(); }
              };
 +            captionReset.Interval = TimeSpan.FromSeconds(5);
-+            captionReset.Tick += delegate { Caption(speech.SenseVoice ? "SenseVoice · 正在聆听…" : "正在聆听…", ""); };
++            captionReset.Tick += delegate { Caption(speech.Local ? "本地 · 正在聆听…" : "云端 · 正在聆听…", ""); };
              fade.Tick += delegate { Chip(""); };
              restoreClicks.Tick += delegate { PassClick(false); };
              dismiss.Click += delegate { Chip(""); GiveBack(); };
-@@ -244,10 +249,11 @@ namespace FlashCUA {
+@@ -244,10 +250,11 @@ namespace FlashCUA {
              text = text.Trim();
              if (text.Length == 0 || failed) return false;
              if (!GiveBack()) {
@@ -163,7 +180,7 @@ index 71536ea..a42cd1f 100644
              working = true;
              State();
              Chip(loading ? startup + "\n" + text : text);
-@@ -258,7 +264,7 @@ namespace FlashCUA {
+@@ -258,7 +265,7 @@ namespace FlashCUA {
              speech.Off();
              Send(new { kind = "stop", serial = ++serial });
              marks.Clear();
@@ -172,7 +189,7 @@ index 71536ea..a42cd1f 100644
          }
          void Pause() {
              paused = true;
-@@ -266,11 +272,11 @@ namespace FlashCUA {
+@@ -266,11 +273,11 @@ namespace FlashCUA {
              Send(new { kind = "pause", serial = ++serial });
              marks.Clear();
              State();
@@ -186,7 +203,7 @@ index 71536ea..a42cd1f 100644
              close.ToolTip = action;
              AutomationProperties.SetName(close, action);
              pause.IsEnabled = !paused;
-@@ -278,14 +284,26 @@ namespace FlashCUA {
+@@ -278,14 +285,26 @@ namespace FlashCUA {
              stop.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
              if (!working) PassClick(false);
          }
@@ -215,14 +232,15 @@ index 71536ea..a42cd1f 100644
          }
          void Chip(string text, string mode = "", int seconds = 0) {
              fade.Stop();
-@@ -314,16 +332,43 @@ namespace FlashCUA {
+@@ -314,16 +333,44 @@ namespace FlashCUA {
              if (seconds != 0) { fade.Interval = TimeSpan.FromSeconds(seconds); fade.Start(); }
          }
- 
+
 +        string idleLabel;
          void Context() {
              var menu = new ContextMenu();
-+            useSense.IsEnabled = useSense.IsChecked = speech.SenseVoice = File.Exists(Environment.GetEnvironmentVariable("FLASHCUA_ASR_PYTHON"));
++            useSense.IsEnabled = File.Exists(Environment.GetEnvironmentVariable("FLASHCUA_ASR_PYTHON"));
++            useSense.IsChecked = speech.Local = useSense.IsEnabled && Environment.GetEnvironmentVariable("FLASHCUA_IDLE") == null;
 +            var power = Part<Button>("Cloud");
 +            var idle = new MenuItem { Header = "Colab 空闲后关闭" };
 +            var selected = Environment.GetEnvironmentVariable("FLASHCUA_IDLE");
@@ -249,8 +267,8 @@ index 71536ea..a42cd1f 100644
 +            largeCursor.Click += delegate { marks.PointerEnabled(largeCursor.IsChecked); };
 +            useSense.Click += delegate {
 +                speech.Off();
-+                speech.SenseVoice = useSense.IsChecked;
-+                if (!working) Chip(speech.SenseVoice ? "已切换到 SenseVoice，点击麦克风开始" : "已切换到 Windows 听写，点击麦克风开始", "", 4);
++                speech.Local = useSense.IsChecked;
++                if (!working) Chip(speech.Local ? "已切换到本地 SenseVoice，点击麦克风开始" : "已切换到云端 SenseVoice，点击麦克风开始", "", 4);
 +            };
 +            var home = new MenuItem { Header = "移至顶部居中" };
              home.Click += delegate { Home(); };
@@ -262,17 +280,18 @@ index 71536ea..a42cd1f 100644
                  menu.Items.Add(entry);
              menu.Opened += delegate { clear.IsEnabled = marks.Visible; };
              window.ContextMenu = menu;
-@@ -351,6 +396,9 @@ namespace FlashCUA {
+@@ -351,6 +398,10 @@ namespace FlashCUA {
              if (d.ContainsKey("serial") && (int)d["serial"] < serial) return;
              string text = d.ContainsKey("text") ? (string)d["text"] : "";
              switch (kind) {
++                case "voice_reply": speech.Remote((int)d["epoch"], (string)d["what"], text); break;
 +                case "cloud_status":
 +                    if (d.ContainsKey("label") && (string)d["label"] != "") idleLabel = (string)d["label"];
 +                    Chip(text, "", 6); break;
                  case "screens": Screens((IList)d["screens"], (int)d["selected"]); break;
                  case "loading":
                      loading = true;
-@@ -388,7 +436,7 @@ namespace FlashCUA {
+@@ -388,7 +439,7 @@ namespace FlashCUA {
                      working = false;
                      marks.Clear();
                      State();
@@ -367,7 +386,7 @@ index 5f87672..c990a60 100644
                  canvas.Children.Remove(item);
 @@ -162,6 +217,8 @@ namespace FlashCUA {
          }
- 
+
          public void Close() {
 +            follow.Stop();
 +            if (pointer != null) { pointer.Close(); pointer = null; }
@@ -449,31 +468,35 @@ index d6d5f42..b044b78 100644
          </Button>
        </Grid>
 diff --git a/live/win/Speech.cs b/live/win/Speech.cs
-index a964bda..1595212 100644
+index a964bda..18a5cf1 100644
 --- a/live/win/Speech.cs
 +++ b/live/win/Speech.cs
-@@ -2,6 +2,9 @@ using System;
- using System.Speech.Recognition;
- using System.Threading.Tasks;
+@@ -1,68 +1,126 @@
+ using System;
+-using System.Speech.Recognition;
+-using System.Threading.Tasks;
  using System.Windows.Threading;
 +using System.Diagnostics;
 +using System.IO;
 +using System.Web.Script.Serialization;
- 
+
  namespace FlashCUA {
-     // Local dictation. No audio leaves the PC. Device start and shutdown can
-@@ -11,10 +14,81 @@ namespace FlashCUA {
+-    // Local dictation. No audio leaves the PC. Device start and shutdown can
+-    // block so neither is allowed to delay typing, cancellation or window close.
+     internal sealed class Speech {
+         readonly Dispatcher ui;
          readonly Func<string, bool> say;
          readonly Action<bool, string> state;
          readonly Action<int> level;
+-        SpeechRecognitionEngine engine;
 +        readonly Action<string, string> caption;
-         SpeechRecognitionEngine engine;
++        public Action<bool,int> Cloud;
          int epoch;
 -        public Speech(Dispatcher ui, Func<string, bool> say, Action<bool, string> state, Action<int> level) {
 -            this.ui = ui; this.say = say; this.state = state; this.level = level;
 +        Process worker;
 +        bool localActive, ready;
-+        public bool SenseVoice = true;
++        public bool Local;
 +        readonly JavaScriptSerializer decoder = new JavaScriptSerializer();
 +
 +        void StartLocal(int id) {
@@ -491,7 +514,7 @@ index a964bda..1595212 100644
 +                        if (line == null) {
 +                            worker = null;
 +                            p.Dispose();
-+                            if (localActive) Off("本地语音进程已退出，请重试或切换到 Windows 听写。");
++                            if (localActive) Off("本地语音进程已退出，请检查环境或切换到云端。");
 +                        } else if (localActive) LocalMessage(line);
 +                    }));
 +                };
@@ -506,8 +529,16 @@ index a964bda..1595212 100644
 +            localActive = true;
 +            caption("正在加载 SenseVoice…", "");
 +            worker.StandardInput.WriteLine("on " + id);
-+        }
-+
+         }
+
+-        internal static SpeechRecognitionEngine Dictation() {
+-            var speech = new SpeechRecognitionEngine();
+-            try {
+-                speech.LoadGrammar(new DictationGrammar());
+-                speech.EndSilenceTimeout = TimeSpan.FromMilliseconds(350);
+-                speech.EndSilenceTimeoutAmbiguous = TimeSpan.FromMilliseconds(650);
+-                return speech;
+-            } catch { speech.Dispose(); throw; }
 +        void LocalMessage(string line) {
 +            if (!line.StartsWith("[")) return;
 +            string[] data;
@@ -515,12 +546,12 @@ index a964bda..1595212 100644
 +            if (data == null || data.Length != 2 || data[1] == null) return;
 +            string text = data[1];
 +            if (data[0] == "error") {
-+                Off("本地语音识别失败（" + text + "）。请检查麦克风，或右键取消勾选 SenseVoice。");
++                Off("语音识别失败（" + text + "）。请检查麦克风、网络或切换识别模式。");
 +                return;
 +            }
 +            if (data[0] == "ready" && text == epoch.ToString()) {
 +                ready = true;
-+                caption("SenseVoice · 正在聆听…", "");
++                caption(Local ? "本地 · 正在聆听…" : "云端 · 正在聆听…", "");
 +                return;
 +            }
 +            if (!ready) return;
@@ -544,56 +575,68 @@ index a964bda..1595212 100644
 +        public Speech(Dispatcher ui, Func<string, bool> say, Action<bool, string> state, Action<string, string> caption, Action<int> level) {
 +            this.ui = ui; this.say = say; this.state = state; this.level = level; this.caption = caption;
          }
- 
-         internal static SpeechRecognitionEngine Dictation() {
-@@ -31,6 +105,7 @@ namespace FlashCUA {
+
+-        public async void On() {
++        public void Remote(int id, string what, string text) {
++            if (Local || !remoteActive || (id != epoch && id != -1)) return;
++            LocalMessage(decoder.Serialize(new string[] { what, text }));
++        }
++        bool remoteActive;
++        public void On() {
              int id = ++epoch;
              state(true, null);
              try {
-+                if (SenseVoice) { StartLocal(id); return; }
-                 var s = await Task.Run(() => {
-                     var e = Dictation();
-                     try { e.SetInputToDefaultAudioDevice(); return e; }
-@@ -41,20 +116,39 @@ namespace FlashCUA {
-                 s.AudioLevelUpdated += (sender, args) => ui.BeginInvoke(new Action(() => {
-                     if (epoch == id) level(args.AudioLevel);
-                 }));
-+                s.SpeechHypothesized += (sender, args) => ui.BeginInvoke(new Action(() => {
-+                    if (epoch == id && args.Result != null && args.Result.Text.Length > 0)
-+                        caption("识别中", args.Result.Text);
-+                }));
-+                s.SpeechRecognitionRejected += (sender, args) => ui.BeginInvoke(new Action(() => {
-+                    if (epoch == id) caption("未发送", "没听清，请再说一遍");
-+                }));
-                 s.SpeechRecognized += (sender, args) => ui.BeginInvoke(new Action(() => {
+-                var s = await Task.Run(() => {
+-                    var e = Dictation();
+-                    try { e.SetInputToDefaultAudioDevice(); return e; }
+-                    catch { e.Dispose(); throw; }
+-                });
+-                if (epoch != id) { s.Dispose(); return; }
+-                engine = s;
+-                s.AudioLevelUpdated += (sender, args) => ui.BeginInvoke(new Action(() => {
+-                    if (epoch == id) level(args.AudioLevel);
+-                }));
+-                s.SpeechRecognized += (sender, args) => ui.BeginInvoke(new Action(() => {
 -                    if (epoch == id && args.Result.Confidence >= .5) say(args.Result.Text);
-+                    if (epoch != id) return;
-+                    if (args.Result == null || args.Result.Confidence < .5) {
-+                        caption("未发送", args.Result == null || String.IsNullOrWhiteSpace(args.Result.Text) ? "没听清，请再说一遍" : "可能听错了，请重说。“" + args.Result.Text + "”");
-+                        return;
-+                    }
-+                    string words = args.Result.Text;
-+                    caption(say(words) ? "已提交" : "未发送", words);
-                 }));
-                 s.RecognizeCompleted += (sender, args) => ui.BeginInvoke(new Action(() => {
+-                }));
+-                s.RecognizeCompleted += (sender, args) => ui.BeginInvoke(new Action(() => {
 -                    if (epoch == id) Off("The microphone stopped. Click the mic to try again.");
-+                    if (epoch == id) Off("麦克风已停止，请点击麦克风重试。");
-                 }));
-                 s.RecognizeAsync(RecognizeMode.Multiple);
+-                }));
+-                s.RecognizeAsync(RecognizeMode.Multiple);
++                if (Local) StartLocal(id);
++                else {
++                    remoteActive = true;
++                    ready = false;
++                    caption("云端 · 正在加载 SenseVoice…", "");
++                    Cloud(true, id);
++                }
              } catch (Exception e) {
 -                if (epoch == id) Off("Microphone unavailable. " + e.Message + " You can still type.");
-+                if (epoch == id) Off("麦克风不可用。" + e.Message + " 仍可使用键盘输入。");
++                Off("麦克风不可用。" + e.Message);
              }
          }
- 
+-
          public void Off(string problem = null) {
              ++epoch;
+-            var old = engine;
+-            engine = null;
+-            state(false, problem);
+-            if (old != null) Task.Run(() => {
+-                try { old.RecognizeAsyncCancel(); }
++            ready = false;
++            if (remoteActive) {
++                remoteActive = false;
++                try { Cloud(false, epoch); } catch (IOException) { }
++            }
 +            if (localActive) {
-+                localActive = ready = false;
++                localActive = false;
 +                try { if (worker != null && !worker.HasExited) worker.StandardInput.WriteLine("off"); }
 +                catch (IOException) { }
-+                catch (InvalidOperationException) { }
+                 catch (InvalidOperationException) { }
+-                finally { old.Dispose(); }
+-            });
 +            }
-             var old = engine;
-             engine = null;
-             state(false, problem);
++            state(false, problem);
+         }
+     }
+ }

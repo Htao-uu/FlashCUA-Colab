@@ -78,6 +78,8 @@ def listen(port):
     threading.Thread(target=accept,daemon=True).start()
 key=conf['key']
 listen(19002)
+import voice_client
+threading.Thread(target=voice_client.commands,args=(post,boxes,uid),daemon=True).start()
 print('READY 127.0.0.1:19002',flush=True)
 while True:
     d=recv()

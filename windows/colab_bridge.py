@@ -9,6 +9,35 @@ if not kpath.exists():
         os.fchmod(f.fileno(),0o600)
         f.write(secrets.token_hex(24))
 os.environ.update(LIVE_KEY=kpath.read_text().strip(),LIVE_BIND='127.0.0.1')
+def speech_relay(q, send):
+    import json, subprocess
+    d = pathlib.Path('/content/flash-speech')
+    with open(d/'worker.log','a') as log, subprocess.Popen(
+        [str(d/'.venv/bin/python'),'-u',str(d/'cloud_speech.py')],
+        env=dict(os.environ,CUDA_VISIBLE_DEVICES=''), cwd=d, text=True,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log) as worker:
+        def read():
+            try:
+                for line in worker.stdout:
+                    send(**json.loads(line))
+            finally:
+                if worker.poll() not in (0,-15):
+                    send(error='speech')
+        reader = threading.Thread(target=read,daemon=True)
+        reader.start()
+        try:
+            while True:
+                batch=q.get(timeout=20)
+                if batch is None:
+                    return
+                if len(batch)!=5 or any(len(b)>1800 for b in batch):
+                    raise ValueError('invalid speech packet')
+                worker.stdin.write(json.dumps(batch)+'\n')
+                worker.stdin.flush()
+        finally:
+            worker.terminate()
+            reader.join(timeout=2)
+
 def bind_flash(comm,msg):
     boxes={}
     @comm.on_msg
@@ -23,6 +52,8 @@ def bind_flash(comm,msg):
     def relay(cid,kind,q):
         def send(**kw):comm.send(dict(id=cid,**kw))
         try:
+            if kind=='speech':
+                return speech_relay(q,send)
             assert kind in ('probe','session')
             addr='127.0.0.1'
             with socket.create_connection((addr,9000),3) as t,socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as u:
