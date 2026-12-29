@@ -6,7 +6,7 @@
 
 ## 首次连接
 
-1. 在 Windows 11 x64 下载并打开 `FlashCUA-Colab-Windows-x64.exe`。程序未签名，请核对发布页的 SHA-256。确保你的 Google 账号可用标准 L4，并有足够的 Colab 计算单元。
+1. 在 Windows x64 下载并打开 `FlashCUA-Colab-Windows-x64.exe`。程序未签名，请核对发布页的 SHA-256。确保你的 Google 账号可用标准 L4(免费版不行)，并有足够的 Colab 计算单元(约2.71CU/h)。
 2. 在 [Google Cloud 控制台](https://console.cloud.google.com/) 选择自己的项目，启用 [Colab API](https://console.cloud.google.com/apis/library/colaboratory.googleapis.com)，配置 Google Auth Platform 的受众和数据访问权限，使用 `https://www.googleapis.com/auth/colaboratory`。如处于测试状态，将自己的账号加入测试用户。在 [客户端](https://console.cloud.google.com/auth/clients) 创建 **桌面应用** OAuth 客户端，下载 JSON 放在仓库外。
 3. 选择下载的 JSON，勾选 **授权后自动创建并部署专用 L4**，点击 **保存并连接**，在浏览器中完成授权。默认使用同一实例的 CPU 识别中文，语音设置可留空。配置不完整时不会申请 GPU。
 4. 保持启动窗口打开。首次部署会下载数十 GB 权重，并在云端虚拟桌面检查点击功能。预编译包不可用时会尝试从源码构建，可能超过一小时。出现悬浮栏后可输入任务或点击麦克风，按 Esc 停止任务。
