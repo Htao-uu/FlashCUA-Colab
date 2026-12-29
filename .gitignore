@@ -1,0 +1,13 @@
+*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/NOTICE
+!/FlashCUA.ipynb
+!/deploy.sh
+!/runtime.py
+!/windows/
+!/windows/*.py
+!/windows/*.patch
+!/windows/*.cmd
+!/windows/requirements.txt
