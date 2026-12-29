@@ -65,7 +65,7 @@ class Colab:
                 raise RuntimeError(str(data['error'].get('code')))
             return data['result']
 
-    def call(self, name, **args):
+    def call(self, name, /, **args):
         r = self.rpc('tools/call', dict(name=name, arguments=args))
         text = next((x['text'] for x in r.get('content', []) if x['type']=='text'), '')
         if r.get('isError'):
